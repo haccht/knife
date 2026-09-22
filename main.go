@@ -16,11 +16,14 @@ import (
 )
 
 const defaultSeparators = " \t\v\f\r"
+const defaultOutputDelimiter = " "
 const defaultBufferSize = 1 << 20
+const unmatchedField = "[UNMATCHED]"
 
 type options struct {
-	Separators []string `short:"F" long:"field-separator" description:"Single-byte field separator. Repeat to use multiple separators."`
-	BufferSize int      `long:"buffer-size" description:"Buffer size in bytes for buffered I/O (default: 1MB)"`
+	Separators      []string `short:"F" long:"field-delimiter" description:"Single-byte input field delimiter. Repeat to use multiple delimiters."`
+	OutputDelimiter string   `short:"O" long:"output-delimiter" description:"String used to separate output fields (default: space)."`
+	BufferSize      int      `long:"buffer-size" description:"Buffer size in bytes for buffered I/O (default: 1MB)"`
 }
 
 type tokenizer struct {
@@ -141,7 +144,7 @@ func (s *spec) selectField(token []byte) []byte {
 
 	match := s.re.Find(token)
 	if match == nil {
-		return token
+		return []byte(unmatchedField)
 	}
 	return match
 }
@@ -220,6 +223,13 @@ func normalizeOptions(opts options) int {
 	return bufSize
 }
 
+func outputDelimiter(opts options) string {
+	if opts.OutputDelimiter == "" {
+		return defaultOutputDelimiter
+	}
+	return opts.OutputDelimiter
+}
+
 func hasCommandSpec(specs []*spec) bool {
 	for _, s := range specs {
 		if s.cmd != "" {
@@ -235,6 +245,7 @@ func process(r io.Reader, out io.Writer, opts options, specs []*spec) error {
 	}
 
 	bufSize := normalizeOptions(opts)
+	delimiter := outputDelimiter(opts)
 	w := bufio.NewWriterSize(out, bufSize)
 	defer w.Flush()
 	t, err := newTokenizer(r, opts.Separators, bufSize)
@@ -261,7 +272,7 @@ func process(r io.Reader, out io.Writer, opts options, specs []*spec) error {
 				if first {
 					first = false
 				} else {
-					_ = w.WriteByte(' ')
+					_, _ = w.WriteString(delimiter)
 				}
 				_, _ = w.Write(s.selectField(tokens[i]))
 				if i == r {
@@ -287,6 +298,7 @@ type commandSpec struct {
 
 func processWithCommands(r io.Reader, out io.Writer, opts options, specs []*spec) error {
 	bufSize := normalizeOptions(opts)
+	delimiter := outputDelimiter(opts)
 	t, err := newTokenizer(r, opts.Separators, bufSize)
 	if err != nil {
 		return err
@@ -354,7 +366,7 @@ func processWithCommands(r io.Reader, out io.Writer, opts options, specs []*spec
 
 		for i, field := range row {
 			if i > 0 {
-				_ = w.WriteByte(' ')
+				_, _ = w.WriteString(delimiter)
 			}
 			value := field.value
 			if field.runner != nil {

@@ -11,11 +11,14 @@ Usage:
   knife [OPTIONS]
 
 Application Options:
-  -F, --field-separator= Single-byte field separator. Repeat to use multiple separators.
-      --buffer-size=     Buffer size in bytes for buffered I/O (default: 1MB)
+  -F, --field-delimiter=  Single-byte input field delimiter. Repeat to use
+                          multiple delimiters.
+  -O, --output-delimiter= String used to separate output fields (default:
+                          space).
+      --buffer-size=      Buffer size in bytes for buffered I/O (default: 1MB)
 
 Help Options:
-  -h, --help             Show this help message
+  -h, --help              Show this help message
 
 
 $ cat sample.txt | knife <index>
@@ -77,6 +80,13 @@ Explicit delimiters preserve empty fields:
 ```bash
 $ printf 'a,,,c\n' | knife -F, 1:4
 a   c
+```
+
+Specify the output field delimiter separately from the input field delimiter:
+
+```bash
+$ printf 'a b c\n' | knife -O $'\t' 1:3
+a	b	c
 ```
 
 Specify a single column from right with the negative index:
@@ -191,7 +201,7 @@ root  10   0.0   0.0   0       0      ?    I<
 root  11   0.0   0.0   0       0      ?    S
 ```
 
-Extract the first regexp match from selected columns. This is useful when a field contains a tagged value and you only need the value part. If a field does not match, the original field will be printed:
+Extract the first regexp match from selected columns. This is useful when a field contains a tagged value and you only need the value part. If a field does not match, `[UNMATCHED]` is printed so that the field position is preserved:
 
 ```bash
 $ cat <<'EOF' | knife '2@[^=]+$' '3@[^=]+$' '4@[0-9]+'

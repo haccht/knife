@@ -29,12 +29,22 @@ func TestProcessPlainSelector(t *testing.T) {
 	}
 }
 
+func TestProcessOutputDelimiter(t *testing.T) {
+	out, err := execute(t, "a b c\n", options{OutputDelimiter: "\t"}, "1:3")
+	if err != nil {
+		t.Fatalf("process returned error: %v", err)
+	}
+	if out != "a\tb\tc\n" {
+		t.Fatalf("unexpected output: %q", out)
+	}
+}
+
 func TestProcessRegexSelectorMixed(t *testing.T) {
 	out, err := execute(t, "alpha id=123 z9\nbeta id=77 none\n", options{}, "1", "2@[0-9]+", "3@[0-9]+")
 	if err != nil {
 		t.Fatalf("process returned error: %v", err)
 	}
-	if out != "alpha 123 9\nbeta 77 none\n" {
+	if out != "alpha 123 9\nbeta 77 [UNMATCHED]\n" {
 		t.Fatalf("unexpected output: %q", out)
 	}
 }
@@ -79,12 +89,22 @@ func TestProcessRegexSelectorOpenNegativeRange(t *testing.T) {
 	}
 }
 
-func TestProcessRegexSelectorFallsBackToOriginalField(t *testing.T) {
+func TestProcessRegexSelectorPrintsUnmatchedMarker(t *testing.T) {
 	out, err := execute(t, "abc def\n", options{}, "1:2@[0-9]+")
 	if err != nil {
 		t.Fatalf("process returned error: %v", err)
 	}
-	if out != "abc def\n" {
+	if out != "[UNMATCHED] [UNMATCHED]\n" {
+		t.Fatalf("unexpected output: %q", out)
+	}
+}
+
+func TestProcessRegexSelectorPreservesFieldPositionWhenUnmatched(t *testing.T) {
+	out, err := execute(t, "first abc third\n", options{}, "1", "2@[0-9]+", "3")
+	if err != nil {
+		t.Fatalf("process returned error: %v", err)
+	}
+	if out != "first [UNMATCHED] third\n" {
 		t.Fatalf("unexpected output: %q", out)
 	}
 }
@@ -95,6 +115,16 @@ func TestProcessCommandSelector(t *testing.T) {
 		t.Fatalf("process returned error: %v", err)
 	}
 	if out != "u c 123 z\nv f 99 y\n" {
+		t.Fatalf("unexpected output: %q", out)
+	}
+}
+
+func TestProcessOutputDelimiterWithCommandSelector(t *testing.T) {
+	out, err := execute(t, "a b\n", options{OutputDelimiter: ","}, "1", "2|tr b B")
+	if err != nil {
+		t.Fatalf("process returned error: %v", err)
+	}
+	if out != "a,B\n" {
 		t.Fatalf("unexpected output: %q", out)
 	}
 }
