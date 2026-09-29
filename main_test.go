@@ -2,21 +2,125 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func execute(t *testing.T, input string, opts options, args ...string) (string, error) {
 	t.Helper()
 
-	specs, err := genSpecs(args)
+	selectors, err := parseSelectors(args)
 	if err != nil {
 		return "", err
 	}
 
 	var out bytes.Buffer
-	err = process(strings.NewReader(input), &out, opts, specs)
+	err = process(strings.NewReader(input), &out, opts, selectors)
 	return out.String(), err
+}
+
+func TestProcessFinalLineWithoutNewline(t *testing.T) {
+	out, err := execute(t, "a b", options{}, "2")
+	if err != nil || out != "b\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestProcessExplicitSeparatorRemovesCRLF(t *testing.T) {
+	out, err := execute(t, "a,b\r\n", options{Separators: []string{","}}, "2")
+	if err != nil || out != "b\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestProcessOmitsOutOfRangeFields(t *testing.T) {
+	out, err := execute(t, "a b c\n", options{}, "0", "99", "-99", "2")
+	if err != nil || out != "b\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestProcessClipsRangesToExistingFields(t *testing.T) {
+	out, err := execute(t, "a b c\n", options{}, "2:99", "-99:1", "99:99")
+	if err != nil || out != "b c a\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestProcessRejectsLineLargerThanBuffer(t *testing.T) {
+	_, err := execute(t, strings.Repeat("a", 32)+"\n", options{BufferSize: 16}, "1")
+	if err == nil || !strings.Contains(err.Error(), "exceeds buffer size") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestProcessRejectsNoSelectors(t *testing.T) {
+	var out bytes.Buffer
+	err := process(strings.NewReader("a b\n"), &out, options{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "at least one") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestProcessHeaderNames(t *testing.T) {
+	out, err := execute(t, "user pid status\nalice 10 ok\n", options{Header: true}, "status", "user")
+	if err != nil || out != "status user\nok alice\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestProcessHeaderNameRange(t *testing.T) {
+	out, err := execute(t, "user pid status\nalice 10 ok\n", options{Header: true}, "status:user")
+	if err != nil || out != "status pid user\nok 10 alice\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestProcessHeaderWithCommandAndFinalLineWithoutNewline(t *testing.T) {
+	out, err := execute(t, "user status\nalice ok", options{Header: true}, "user", "status|tr a-z A-Z")
+	if err != nil || out != "user STATUS\nalice OK\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestProcessRejectsUnknownOrDuplicateHeader(t *testing.T) {
+	if _, err := execute(t, "user pid\n", options{Header: true}, "status"); err == nil {
+		t.Fatal("expected unknown header error")
+	}
+	if _, err := execute(t, "user user\n", options{Header: true}, "user"); err == nil {
+		t.Fatal("expected duplicate header error")
+	}
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, errors.New("write failed") }
+
+func TestProcessReturnsWriteError(t *testing.T) {
+	selectors, _ := parseSelectors([]string{"1"})
+	err := process(strings.NewReader("a\n"), failingWriter{}, options{BufferSize: 1}, selectors)
+	if err == nil || !strings.Contains(err.Error(), "write failed") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
+func TestProcessCommandEarlyExitDoesNotDeadlock(t *testing.T) {
+	input := strings.Repeat("a\n", 3000)
+	done := make(chan error, 1)
+	go func() {
+		_, err := execute(t, input, options{}, "1|head -n 1")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected command cardinality error")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("process deadlocked after command exited early")
+	}
 }
 
 func TestProcessPlainSelector(t *testing.T) {
@@ -139,6 +243,13 @@ func TestProcessCommandSelectorAllowsSpacesAroundOperator(t *testing.T) {
 	}
 }
 
+func TestProcessCommandMayContainAtSign(t *testing.T) {
+	out, err := execute(t, "a\n", options{}, "1|sed 's/$/@example/'")
+	if err != nil || out != "a@example\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
 func TestProcessRegexCommandSelector(t *testing.T) {
 	out, err := execute(t, "alice id=123\nbob id=77\n", options{}, "1", "2@[0-9]+|sed 's/^/#/'")
 	if err != nil {
@@ -146,6 +257,37 @@ func TestProcessRegexCommandSelector(t *testing.T) {
 	}
 	if out != "alice #123\nbob #77\n" {
 		t.Fatalf("unexpected output: %q", out)
+	}
+}
+
+func TestProcessDelimitedRegexWithAlternationAndCommand(t *testing.T) {
+	out, err := execute(t, "id=123\nname=alice\n", options{}, "1@/[0-9]+|[a-z]+$/|tr a-z A-Z")
+	if err != nil || out != "123\nALICE\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestDelimitedRegexMatchesLegacyRegex(t *testing.T) {
+	legacy, err := execute(t, "id=123\n", options{}, "1@[0-9]+")
+	if err != nil {
+		t.Fatal(err)
+	}
+	delimited, err := execute(t, "id=123\n", options{}, "1@/[0-9]+/")
+	if err != nil || delimited != legacy {
+		t.Fatalf("legacy=%q delimited=%q err=%v", legacy, delimited, err)
+	}
+}
+
+func TestDelimitedRegexAllowsEscapedSlash(t *testing.T) {
+	out, err := execute(t, "path=/a/b\n", options{}, `1@/\/a\/b/`)
+	if err != nil || out != "/a/b\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestGenSpecsRejectsUnterminatedDelimitedRegex(t *testing.T) {
+	if _, err := parseSelectors([]string{"1@/foo|bar"}); err == nil {
+		t.Fatal("expected unterminated regexp error")
 	}
 }
 
@@ -160,7 +302,7 @@ func TestProcessCommandSelectorAllowsBufferedOutput(t *testing.T) {
 }
 
 func TestGenSpecsRejectsEmptyCommand(t *testing.T) {
-	if _, err := genSpecs([]string{"1|"}); err == nil {
+	if _, err := parseSelectors([]string{"1|"}); err == nil {
 		t.Fatal("expected missing command error")
 	}
 }
@@ -186,7 +328,7 @@ func TestProcessExplicitMultipleSeparators(t *testing.T) {
 }
 
 func TestGenSpecsInvalidRegex(t *testing.T) {
-	if _, err := genSpecs([]string{"1@("}); err == nil {
+	if _, err := parseSelectors([]string{"1@("}); err == nil {
 		t.Fatal("expected invalid regexp error")
 	}
 }

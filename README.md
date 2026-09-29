@@ -16,6 +16,7 @@ Application Options:
   -O, --output-delimiter= String used to separate output fields (default:
                           space).
       --buffer-size=      Buffer size in bytes for buffered I/O (default: 1MB)
+      --header            Resolve column selectors from the first input row.
 
 Help Options:
   -h, --help              Show this help message
@@ -185,6 +186,23 @@ PID USER %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND
 11 root 0.0 0.0 0 0 ? S Oct12 0:00 [rcu_tasks_rude_]
 ```
 
+Select columns by header name. The first row is used to resolve names and is
+included in the output. Header names must be unique:
+
+```bash
+$ printf 'user pid status\nalice 10 ok\n' | knife --header status user
+status user
+ok alice
+```
+
+Header names can also be used as range endpoints:
+
+```bash
+$ printf 'user pid status\nalice 10 ok\n' | knife --header status:user
+status pid user
+ok 10 alice
+```
+
 If you have to align columns:
 
 ```bash
@@ -247,9 +265,23 @@ alice@example.com
 bob@example.net
 ```
 
+When a regexp contains `|`, enclose it in `/` delimiters to distinguish regexp
+alternation from the command operator. `@/regexp/` has the same meaning as
+`@regexp`; escape a literal `/` inside it as `\/`. The delimited form works
+with or without a command:
+
+```bash
+$ printf 'id=123\nname=alice\n' | knife '1@/[0-9]+|[a-z]+$/|tr a-z A-Z'
+123
+ALICE
+```
+
 ## Performance
 
 `knife` uses 1MB buffered I/O for both reading and writing by default (configurable via `--buffer-size`) and defers flushes until the end of the stream. This reduces syscall overhead and helps throughput when processing large datasets.
+An input line larger than the configured buffer is rejected with an error.
+Selectors outside the available column range are omitted; ranges are clipped
+to the columns that exist. At least one selector is required.
 `knife` is faster than `awk` and `cut`.
 
 
