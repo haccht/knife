@@ -18,7 +18,6 @@ type options struct {
 	Separators      []string `short:"F" long:"field-delimiter" description:"Single-byte input field delimiter. Repeat to use multiple delimiters."`
 	OutputDelimiter string   `short:"O" long:"output-delimiter" description:"String used to separate output fields (default: space)."`
 	BufferSize      int      `long:"buffer-size" description:"Buffer size in bytes for buffered I/O (default: 1MB)"`
-	Header          bool     `long:"header" description:"Resolve column selectors from the first input row."`
 }
 
 func normalizeOptions(opts options) int {
@@ -45,6 +44,29 @@ func hasCommandSelector(selectors []*selector) bool {
 	return false
 }
 
+func looksLikeSelector(arg string) bool {
+	if strings.HasPrefix(arg, "."+string(os.PathSeparator)) ||
+		strings.HasPrefix(arg, ".."+string(os.PathSeparator)) ||
+		strings.HasPrefix(arg, string(os.PathSeparator)) {
+		return false
+	}
+	if strings.HasPrefix(arg, "$") {
+		return true
+	}
+	if strings.Contains(arg, "@") || strings.Contains(arg, "|") || strings.Contains(arg, ":") {
+		return true
+	}
+	if strings.ContainsAny(arg, "+-*/") {
+		syntax, err := parseSelectorSyntax(arg)
+		if err == nil {
+			if _, err := parseColumnSpec(syntax.column); err == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func splitSelectorAndFileArgs(args []string) ([]string, []string, error) {
 	for i, arg := range args {
 		if arg == "--" {
@@ -59,13 +81,21 @@ func splitSelectorAndFileArgs(args []string) ([]string, []string, error) {
 			splitIdx = i
 			continue
 		}
+		if looksLikeSelector(arg) {
+			break
+		}
+		if strings.ContainsRune(arg, os.PathSeparator) || strings.HasPrefix(arg, "."+string(os.PathSeparator)) {
+			info, err := os.Stat(arg)
+			if err == nil && !info.IsDir() {
+				splitIdx = i
+				continue
+			}
+			return nil, nil, fmt.Errorf("%s: no such file or directory", arg)
+		}
 		info, err := os.Stat(arg)
 		if err == nil && !info.IsDir() {
 			splitIdx = i
 			continue
-		}
-		if strings.ContainsRune(arg, os.PathSeparator) || strings.HasPrefix(arg, "."+string(os.PathSeparator)) {
-			return nil, nil, fmt.Errorf("%s: no such file or directory", arg)
 		}
 		break
 	}
@@ -98,9 +128,26 @@ func processFiles(files []string, out io.Writer, opts options, selectors []*sele
 	return nil
 }
 
+func sanitizeArgs(args []string) []string {
+	for i, arg := range args {
+		if arg == "--" {
+			return args
+		}
+		if len(arg) > 1 && arg[0] == '-' && ((arg[1] >= '0' && arg[1] <= '9') || arg[1] == '$' || arg[1] == '(') {
+			sanitized := make([]string, 0, len(args)+1)
+			sanitized = append(sanitized, args[:i]...)
+			sanitized = append(sanitized, "--")
+			sanitized = append(sanitized, args[i:]...)
+			return sanitized
+		}
+	}
+	return args
+}
+
 func run() error {
 	var opts options
-	args, err := flags.Parse(&opts)
+	p := flags.NewParser(&opts, flags.Default)
+	args, err := p.ParseArgs(sanitizeArgs(os.Args[1:]))
 	if err != nil {
 		if fe, ok := err.(*flags.Error); ok && fe.Type == flags.ErrHelp {
 			return nil

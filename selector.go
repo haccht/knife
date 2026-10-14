@@ -14,9 +14,9 @@ type selector struct {
 	ropen     bool
 	re        *regexp.Regexp
 	cmd       string
-	lname     string
-	rname     string
 	rangeSpec bool
+	expr      *expression
+	rawExpr   string
 }
 
 type selectorSyntax struct {
@@ -85,95 +85,77 @@ func (s *selector) selectField(token []byte) []byte {
 	return match
 }
 
+func normalizeColumnRef(part string) string {
+	if strings.HasPrefix(part, "${") && strings.HasSuffix(part, "}") {
+		return strings.TrimSpace(part[2 : len(part)-1])
+	}
+	return strings.TrimPrefix(part, "$")
+}
+
 func parseIndex(part string) (int, error) {
-	if part == "" {
+	norm := normalizeColumnRef(part)
+	if norm == "" {
 		return 0, nil
 	}
-	if part == "-" || part == "+" {
+	if norm == "-" || norm == "+" {
 		return 0, fmt.Errorf("invalid column index: %q", part)
 	}
-	return strconv.Atoi(part)
+	return strconv.Atoi(norm)
 }
 
 func parseColumnSpec(arg string) (*selector, error) {
-	left, right, hasRange := strings.Cut(arg, ":")
-	if !hasRange {
-		if left == "-" || left == "+" {
+	arg = strings.TrimSpace(arg)
+	if arg == "" {
+		return nil, fmt.Errorf("empty column selector")
+	}
+
+	norm := normalizeColumnRef(arg)
+	if norm == "-" || norm == "+" {
+		return nil, fmt.Errorf("invalid column index: %q", arg)
+	}
+
+	// Step 1: Range selector (contains ':')
+	if strings.Contains(arg, ":") {
+		left, right, _ := strings.Cut(arg, ":")
+		normLeft := normalizeColumnRef(left)
+		normRight := normalizeColumnRef(right)
+		if normLeft == "-" || normLeft == "+" {
 			return nil, fmt.Errorf("invalid column index: %q", left)
 		}
-		idx, err := strconv.Atoi(left)
-		if err != nil {
-			if left == "" {
-				return nil, err
-			}
-			return &selector{lname: left, rname: left}, nil
+		if normRight == "-" || normRight == "+" {
+			return nil, fmt.Errorf("invalid column index: %q", right)
 		}
-		return &selector{lidx: idx, ridx: idx}, nil
+
+		lidx, lerr := parseIndex(normLeft)
+		if lerr != nil {
+			return nil, fmt.Errorf("invalid column index: %q", left)
+		}
+		ridx, rerr := parseIndex(normRight)
+		if rerr != nil {
+			return nil, fmt.Errorf("invalid column index: %q", right)
+		}
+		return &selector{
+			lidx:      lidx,
+			ridx:      ridx,
+			lopen:     left == "",
+			ropen:     right == "",
+			rangeSpec: true,
+		}, nil
 	}
 
-	if left == "-" || left == "+" {
-		return nil, fmt.Errorf("invalid column index: %q", left)
-	}
-	if right == "-" || right == "+" {
-		return nil, fmt.Errorf("invalid column index: %q", right)
+	// Step 2: Single column selector (optional '$' followed by single integer)
+	if norm != "" {
+		if idx, err := strconv.Atoi(norm); err == nil {
+			return &selector{lidx: idx, ridx: idx}, nil
+		}
 	}
 
-	lidx, lerr := parseIndex(left)
-	ridx, rerr := parseIndex(right)
-	if lerr != nil && left != "" {
-		lidx = 0
-	}
-	if rerr != nil && right != "" {
-		ridx = 0
-	}
-	return &selector{lidx: lidx, ridx: ridx, lname: nameOnError(left, lerr), rname: nameOnError(right, rerr), lopen: left == "", ropen: right == "", rangeSpec: true}, nil
-}
-
-func nameOnError(value string, err error) string {
+	// Step 3: Arithmetic expression
+	expr, err := parseExpression(arg)
 	if err != nil {
-		return value
+		return nil, err
 	}
-	return ""
-}
-
-func resolveHeaderSelectors(selectors []*selector, header [][]byte) error {
-	positions := make(map[string]int, len(header))
-	for i, field := range header {
-		name := string(field)
-		if _, exists := positions[name]; exists {
-			return fmt.Errorf("duplicate header %q", name)
-		}
-		positions[name] = i + 1
-	}
-	for _, s := range selectors {
-		if s.lname != "" {
-			idx, ok := positions[s.lname]
-			if !ok {
-				return fmt.Errorf("unknown header %q", s.lname)
-			}
-			s.lidx = idx
-		}
-		if s.rname != "" {
-			idx, ok := positions[s.rname]
-			if !ok {
-				return fmt.Errorf("unknown header %q", s.rname)
-			}
-			s.ridx = idx
-		}
-	}
-	return nil
-}
-
-func validateSelectorsForOptions(selectors []*selector, opts options) error {
-	if opts.Header {
-		return nil
-	}
-	for _, s := range selectors {
-		if s.lname != "" || s.rname != "" {
-			return fmt.Errorf("named column selectors require --header")
-		}
-	}
-	return nil
+	return &selector{expr: expr, rawExpr: arg}, nil
 }
 
 func parseSelectors(args []string) ([]*selector, error) {

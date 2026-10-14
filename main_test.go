@@ -65,35 +65,6 @@ func TestProcessRejectsNoSelectors(t *testing.T) {
 	}
 }
 
-func TestProcessHeaderNames(t *testing.T) {
-	out, err := execute(t, "user pid status\nalice 10 ok\n", options{Header: true}, "status", "user")
-	if err != nil || out != "status user\nok alice\n" {
-		t.Fatalf("out=%q err=%v", out, err)
-	}
-}
-
-func TestProcessHeaderNameRange(t *testing.T) {
-	out, err := execute(t, "user pid status\nalice 10 ok\n", options{Header: true}, "status:user")
-	if err != nil || out != "status pid user\nok 10 alice\n" {
-		t.Fatalf("out=%q err=%v", out, err)
-	}
-}
-
-func TestProcessHeaderWithCommandAndFinalLineWithoutNewline(t *testing.T) {
-	out, err := execute(t, "user status\nalice ok", options{Header: true}, "user", "status|tr a-z A-Z")
-	if err != nil || out != "user STATUS\nalice OK\n" {
-		t.Fatalf("out=%q err=%v", out, err)
-	}
-}
-
-func TestProcessRejectsUnknownOrDuplicateHeader(t *testing.T) {
-	if _, err := execute(t, "user pid\n", options{Header: true}, "status"); err == nil {
-		t.Fatal("expected unknown header error")
-	}
-	if _, err := execute(t, "user user\n", options{Header: true}, "user"); err == nil {
-		t.Fatal("expected duplicate header error")
-	}
-}
 
 type failingWriter struct{}
 
@@ -420,3 +391,136 @@ func TestProcessFiles(t *testing.T) {
 		t.Fatalf("expected %q, got %q", expected, out.String())
 	}
 }
+
+func TestProcessDollarPrefixSelectors(t *testing.T) {
+	out, err := execute(t, "a b c d e\n", options{}, "$1", "$3", "$-1")
+	if err != nil || out != "a c e\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+
+	out, err = execute(t, "a b c d e\n", options{}, "$1:$3", "$-2:$-1")
+	if err != nil || out != "a b c d e\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestProcessSelectorDisambiguation(t *testing.T) {
+	// Tests the specific cases: 3, 3:5, $3, $3:$5, $3+$4+$5, $3+$4+$5/3
+	input := "10 20 30 40 50 60\n"
+
+	// 3 -> 3rd col (30)
+	out, err := execute(t, input, options{}, "3")
+	if err != nil || out != "30\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+
+	// 3:5 -> 3rd to 5th col (30 40 50)
+	out, err = execute(t, input, options{}, "3:5")
+	if err != nil || out != "30 40 50\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+
+	// $3 -> 3rd col (30)
+	out, err = execute(t, input, options{}, "$3")
+	if err != nil || out != "30\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+
+	// $3:$5 -> 3rd to 5th col (30 40 50)
+	out, err = execute(t, input, options{}, "$3:$5")
+	if err != nil || out != "30 40 50\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+
+	// $3+$4+$5 -> 30 + 40 + 50 = 120
+	out, err = execute(t, input, options{}, "$3+$4+$5")
+	if err != nil || out != "120\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+
+	// $3+$4+$5/3 -> 30 + 40 + (50 / 3) = 86.66666666666667
+	out, err = execute(t, input, options{}, "$3+$4+$5/3")
+	if err != nil || !strings.HasPrefix(out, "86.6666") {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+
+	// ($3+$4+$5)/3 -> (30 + 40 + 50) / 3 = 40
+	out, err = execute(t, input, options{}, "($3+$4+$5)/3")
+	if err != nil || out != "40\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+
+	// -1 -> last column (60)
+	out, err = execute(t, input, options{}, "-1")
+	if err != nil || out != "60\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+
+	// $-1 -> last column (60)
+	out, err = execute(t, input, options{}, "$-1")
+	if err != nil || out != "60\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+
+	// -1+2 -> arithmetic expression evaluating to 1
+	out, err = execute(t, input, options{}, "-1+2")
+	if err != nil || out != "1\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestProcessArithmeticExpressions(t *testing.T) {
+	input := "a b c 10 20 30\n"
+
+	// Basic sum without =
+	out, err := execute(t, input, options{}, "1", "2", "3", "$4+$5+$6")
+	if err != nil || out != "a b c 60\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+
+	// Range with average expression
+	out, err = execute(t, input, options{}, "$1:$3", "($4+$5+$6)/3")
+	if err != nil || out != "a b c 20\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+
+	// Operator precedence: 4+5+6/3 = 11, (4+5+6)/3 = 5
+	out, err = execute(t, input, options{}, "4+5+6/3", "(4+5+6)/3")
+	if err != nil || out != "11 5\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+
+	// Col plus constant, negative index col, unary minus
+	input2 := "5 10 15\n"
+	out, err = execute(t, input2, options{}, "$1+10", "($1+$-1)*2", "-$1+10")
+	if err != nil || out != "15 40 5\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestProcessArithmeticRejectsUnsupportedOperators(t *testing.T) {
+	// % and ^ are not supported
+	if _, err := parseSelectors([]string{"1%2"}); err == nil {
+		t.Fatal("expected % to be rejected")
+	}
+	if _, err := parseSelectors([]string{"2^3"}); err == nil {
+		t.Fatal("expected ^ to be rejected")
+	}
+}
+
+func TestProcessArithmeticNonNumericFallback(t *testing.T) {
+	input := "abc 10\n"
+	out, err := execute(t, input, options{}, "$1+$2")
+	if err != nil || out != "10\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+
+func TestProcessArithmeticWithCommand(t *testing.T) {
+	input := "10 20\n"
+	out, err := execute(t, input, options{}, "$1+$2|tr 0-9 a-j")
+	if err != nil || out != "da\n" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+}
+

@@ -16,7 +16,6 @@ Application Options:
   -O, --output-delimiter= String used to separate output fields (default:
                           space).
       --buffer-size=      Buffer size in bytes for buffered I/O (default: 1MB)
-      --header            Resolve column selectors from the first input row.
 
 Help Options:
   -h, --help              Show this help message
@@ -188,22 +187,6 @@ PID USER %CPU %MEM VSZ RSS TTY STAT START TIME COMMAND
 11 root 0.0 0.0 0 0 ? S Oct12 0:00 [rcu_tasks_rude_]
 ```
 
-Select columns by header name. The first row is used to resolve names and is
-included in the output. Header names must be unique:
-
-```bash
-$ printf 'user pid status\nalice 10 ok\n' | knife --header status user
-status user
-ok alice
-```
-
-Header names can also be used as range endpoints:
-
-```bash
-$ printf 'user pid status\nalice 10 ok\n' | knife --header status:user
-status pid user
-ok 10 alice
-```
 
 If you have to align columns:
 
@@ -277,6 +260,46 @@ $ printf 'id=123\nname=alice\n' | knife '1@/[0-9]+|[a-z]+$/|tr a-z A-Z'
 123
 ALICE
 ```
+
+AWK-style `$` column selectors are supported and equivalent to numeric selectors:
+
+```bash
+$ ps aux | knife '$1' '$2' '$-1'
+$ ps aux | knife '$1:$3'
+```
+
+Evaluate arithmetic expressions directly on columns. Prepend `$` to column indices to reference field values; bare numbers are treated as numeric constants:
+
+```bash
+$ cat <<'EOF' | knife 1 2 3 '$4+$5+$6'
+a b c 10 20 30
+d e f 100 200 300
+EOF
+a b c 60
+d e f 600
+```
+
+Parentheses and standard four arithmetic operations (`+`, `-`, `*`, `/`) with operator precedence and unary minus are supported:
+
+```bash
+$ cat <<'EOF' | knife '$1:$3' '($4+$5+$6)/3'
+a b c 10 20 30
+d e f 100 200 300
+EOF
+a b c 20
+d e f 200
+```
+
+Expressions can also combine columns and constants, evaluate negative column indices, or calculate purely numeric constants:
+
+```bash
+$ cat <<'EOF' | knife '$1+10' '($1+$-1)*2' '-1+2'
+5 10 15
+EOF
+15 40 1
+```
+
+
 
 ## Performance
 

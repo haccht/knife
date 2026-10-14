@@ -93,3 +93,73 @@ func BenchmarkProcessManyColumnsEarlyExit(b *testing.B) {
 		}
 	}
 }
+
+func BenchmarkProcessArithmetic(b *testing.B) {
+	// 10,000 lines with numeric fields
+	var sb strings.Builder
+	for i := 0; i < 10000; i++ {
+		fmt.Fprintf(&sb, "a b c %d %d %d\n", i, i*2, i*3)
+	}
+	data := []byte(sb.String())
+	selectors, err := parseSelectors([]string{"1", "2", "3", "$4+$5+$6"})
+	if err != nil {
+		b.Fatal(err)
+	}
+	opts := options{}
+
+	b.ResetTimer()
+	b.SetBytes(int64(len(data)))
+	for i := 0; i < b.N; i++ {
+		r := bytes.NewReader(data)
+		err := process(r, io.Discard, opts, selectors)
+		if err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkComparison(b *testing.B) {
+	// Generate 100,000 lines with 5 numeric columns
+	var sb strings.Builder
+	for i := 0; i < 100000; i++ {
+		fmt.Fprintf(&sb, "%d %d %d %d %d\n", (i%100)+1, (i%50)+1, (i%30)+1, (i%20)+1, (i%10)+1)
+	}
+	data := []byte(sb.String())
+
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"1", []string{"1"}},
+		{":", []string{":"}},
+		{"2:3", []string{"2:3"}},
+		{"$1", []string{"$1"}},
+		{"$1_$2", []string{"$1", "$2"}},
+		{"-1", []string{"-1"}},
+		{"-1:-2", []string{"-1:-2"}},
+		{"$1+$2/2", []string{"$1+$2/2"}},
+		{"1_2_$1+$2/2", []string{"1", "2", "$1+$2/2"}},
+	}
+
+	opts := options{}
+
+	for _, tc := range cases {
+		tc := tc
+		b.Run(tc.name, func(b *testing.B) {
+			selectors, err := parseSelectors(tc.args)
+			if err != nil {
+				b.Fatal(err)
+			}
+			b.ResetTimer()
+			b.SetBytes(int64(len(data)))
+			for i := 0; i < b.N; i++ {
+				r := bytes.NewReader(data)
+				err := process(r, io.Discard, opts, selectors)
+				if err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+

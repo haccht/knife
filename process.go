@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"sync"
 )
 
@@ -123,12 +124,22 @@ func (t *tokenizer) split() ([][]byte, error) {
 	return t.tokens, err
 }
 
-func computeMaxColumns(selectors []*selector, headerMode bool) int {
-	if headerMode {
-		return 0
-	}
+func computeMaxColumns(selectors []*selector) int {
 	maxCol := 0
 	for _, s := range selectors {
+		if s.expr != nil {
+			for _, inst := range s.expr.instructions {
+				if inst.op == opPushCol {
+					if inst.colIdx <= 0 {
+						return 0
+					}
+					if inst.colIdx > maxCol {
+						maxCol = inst.colIdx
+					}
+				}
+			}
+			continue
+		}
 		if s.ropen || s.lidx <= 0 || s.ridx <= 0 {
 			return 0
 		}
@@ -143,12 +154,9 @@ func computeMaxColumns(selectors []*selector, headerMode bool) int {
 }
 
 func canUseFastPath(selectors []*selector, opts options) (bool, []int) {
-	if opts.Header {
-		return false, nil
-	}
 	var indices []int
 	for _, s := range selectors {
-		if s.re != nil || s.cmd != "" {
+		if s.re != nil || s.cmd != "" || s.expr != nil {
 			return false, nil
 		}
 		if s.rangeSpec {
@@ -179,9 +187,6 @@ func process(r io.Reader, out io.Writer, opts options, selectors []*selector) er
 	if len(selectors) == 0 {
 		return fmt.Errorf("at least one column selector is required")
 	}
-	if err := validateSelectorsForOptions(selectors, opts); err != nil {
-		return err
-	}
 	if hasCommandSelector(selectors) {
 		return processWithCommands(r, out, opts, selectors)
 	}
@@ -193,7 +198,7 @@ func process(r io.Reader, out io.Writer, opts options, selectors []*selector) er
 	if err != nil {
 		return err
 	}
-	t.maxCols = computeMaxColumns(selectors, opts.Header)
+	t.maxCols = computeMaxColumns(selectors)
 
 	if fastOk, indices := canUseFastPath(selectors, opts); fastOk {
 		for {
@@ -229,7 +234,7 @@ func process(r io.Reader, out io.Writer, opts options, selectors []*selector) er
 		return w.Flush()
 	}
 
-	headerResolved := !opts.Header
+	var numBuf [64]byte
 	for {
 		tokens, err := t.split()
 		if err == io.EOF && tokens == nil {
@@ -238,16 +243,25 @@ func process(r io.Reader, out io.Writer, opts options, selectors []*selector) er
 		if err != nil && err != io.EOF {
 			return fmt.Errorf("unable to read: %s", err)
 		}
-		if !headerResolved {
-			if resolveErr := resolveHeaderSelectors(selectors, tokens); resolveErr != nil {
-				return resolveErr
-			}
-			headerResolved = true
-			t.maxCols = computeMaxColumns(selectors, false)
-		}
 
 		first := true
 		for _, s := range selectors {
+			if s.expr != nil {
+				if first {
+					first = false
+				} else {
+					if _, writeErr := w.WriteString(delimiter); writeErr != nil {
+						return writeErr
+					}
+				}
+				val := s.expr.evaluate(tokens)
+				field := strconv.AppendFloat(numBuf[:0], val, 'f', -1, 64)
+				if _, writeErr := w.Write(s.selectField(field)); writeErr != nil {
+					return writeErr
+				}
+				continue
+			}
+
 			l, r, step, ok := s.bounds(len(tokens))
 			if !ok {
 				continue
@@ -296,7 +310,7 @@ func processWithCommands(r io.Reader, out io.Writer, opts options, selectors []*
 	if err != nil {
 		return err
 	}
-	t.maxCols = computeMaxColumns(selectors, opts.Header)
+	t.maxCols = computeMaxColumns(selectors)
 
 	commandSelectors, runners, err := prepareCommandSpecs(selectors, bufSize)
 	if err != nil {
@@ -320,7 +334,7 @@ func processWithCommands(r io.Reader, out io.Writer, opts options, selectors []*
 				close(runner.input)
 			}
 		}()
-		headerResolved := !opts.Header
+		var numBuf [64]byte
 		for {
 			tokens, err := t.split()
 			if err == io.EOF && tokens == nil {
@@ -330,17 +344,29 @@ func processWithCommands(r io.Reader, out io.Writer, opts options, selectors []*
 				rows.close(fmt.Errorf("unable to read: %s", err))
 				return
 			}
-			if !headerResolved {
-				if resolveErr := resolveHeaderSelectors(selectors, tokens); resolveErr != nil {
-					rows.close(resolveErr)
-					return
-				}
-				headerResolved = true
-				t.maxCols = computeMaxColumns(selectors, false)
-			}
 
 			row := make([]outputField, 0, len(selectors))
 			for _, cs := range commandSelectors {
+				if cs.selector.expr != nil {
+					val := cs.selector.expr.evaluate(tokens)
+					rawVal := strconv.AppendFloat(numBuf[:0], val, 'f', -1, 64)
+					field := bytes.Clone(cs.selector.selectField(rawVal))
+					outField := outputField{value: field}
+					if cs.runner != nil {
+						select {
+						case cs.runner.input <- field:
+						case <-cs.runner.exited:
+							rows.close(fmt.Errorf("command %q terminated before consuming all selected fields", cs.runner.command))
+							return
+						case <-cancelProducer:
+							return
+						}
+						outField.runner = cs.runner
+					}
+					row = append(row, outField)
+					continue
+				}
+
 				l, r, step, ok := cs.selector.bounds(len(tokens))
 				if !ok {
 					continue
