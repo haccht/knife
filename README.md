@@ -305,8 +305,7 @@ EOF
 
 `knife` uses 1MB buffered I/O for both reading and writing by default (configurable via `--buffer-size`) and defers flushes until the end of the stream. This reduces syscall overhead and helps throughput when processing large datasets.
 An input line larger than the configured buffer is rejected with an error.
-Selectors outside the available column range are omitted; ranges are clipped
-to the columns that exist. At least one selector is required.
+Selectors outside the available column range are omitted; ranges are clipped to the columns that exist. At least one selector is required.
 `knife` is faster than `awk` and `cut`.
 
 
@@ -314,23 +313,23 @@ to the columns that exist. At least one selector is required.
 $ time ( cat large_file.txt | knife 1 2 3 | wc -l )
 1034472
 
-real    0m0.497s
-user    0m0.406s
-sys     0m0.188s
+real    0m0.146s
+user    0m0.075s
+sys     0m0.034s
 
 
 $ time ( cat large_file.txt | awk '{print $1,$2,$3}' | wc -l )
 1034472
 
-real    0m0.749s
-user    0m0.703s
-sys     0m0.313s
+real    0m2.125s
+user    0m2.096s
+sys     0m0.053s
 
 
 $ time ( cat large_file.txt | tr -s ' ' | cut -d ' ' -f 1,2,3 | wc -l )
 1034472
 
-real    0m0.594s
-user    0m0.906s
-sys     0m0.359s
+real    0m0.398s
+user    0m0.456s
+sys     0m0.124s
 ```
