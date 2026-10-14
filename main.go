@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
+	"strings"
 
 	flags "github.com/jessevdk/go-flags"
 )
@@ -43,17 +45,75 @@ func hasCommandSelector(selectors []*selector) bool {
 	return false
 }
 
+func splitSelectorAndFileArgs(args []string) ([]string, []string, error) {
+	for i, arg := range args {
+		if arg == "--" {
+			return args[:i], args[i+1:], nil
+		}
+	}
+
+	splitIdx := len(args)
+	for i := len(args) - 1; i >= 0; i-- {
+		arg := args[i]
+		if arg == "-" {
+			splitIdx = i
+			continue
+		}
+		info, err := os.Stat(arg)
+		if err == nil && !info.IsDir() {
+			splitIdx = i
+			continue
+		}
+		if strings.ContainsRune(arg, os.PathSeparator) || strings.HasPrefix(arg, "."+string(os.PathSeparator)) {
+			return nil, nil, fmt.Errorf("%s: no such file or directory", arg)
+		}
+		break
+	}
+
+	return args[:splitIdx], args[splitIdx:], nil
+}
+
+func processFiles(files []string, out io.Writer, opts options, selectors []*selector) error {
+	if len(files) == 0 {
+		return process(os.Stdin, out, opts, selectors)
+	}
+
+	for _, f := range files {
+		var r io.ReadCloser
+		if f == "-" {
+			r = io.NopCloser(os.Stdin)
+		} else {
+			file, err := os.Open(f)
+			if err != nil {
+				return err
+			}
+			r = file
+		}
+		err := process(r, out, opts, selectors)
+		_ = r.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func run() error {
 	var opts options
 	args, err := flags.Parse(&opts)
 	if err != nil {
 		if fe, ok := err.(*flags.Error); ok && fe.Type == flags.ErrHelp {
-			os.Exit(0)
+			return nil
 		}
-		os.Exit(1)
+		return err
 	}
 
-	selectors, err := parseSelectors(args)
+	selectorArgs, fileArgs, err := splitSelectorAndFileArgs(args)
+	if err != nil {
+		return err
+	}
+
+	selectors, err := parseSelectors(selectorArgs)
 	if err != nil {
 		return fmt.Errorf("invalid syntax: %s", err)
 	}
@@ -61,7 +121,7 @@ func run() error {
 		return fmt.Errorf("at least one column selector is required")
 	}
 
-	return process(os.Stdin, os.Stdout, opts, selectors)
+	return processFiles(fileArgs, os.Stdout, opts, selectors)
 }
 
 func main() {

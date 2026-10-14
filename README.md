@@ -2,13 +2,13 @@
 
 ## Usage
 
-`knife` reads text form stdin and display only columns you specify with flexible format.
+`knife` reads text from stdin or input files and displays only columns you specify with flexible format.
 
 
 ``` bash
 $ knife -h
 Usage:
-  knife [OPTIONS]
+  knife [OPTIONS] <selector>... [FILE...]
 
 Application Options:
   -F, --field-delimiter=  Single-byte input field delimiter. Repeat to use
@@ -23,6 +23,8 @@ Help Options:
 
 
 $ cat sample.txt | knife <index>
+$ knife <index> sample.txt
+$ knife <index> file1.txt file2.txt
 ```
 
 

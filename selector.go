@@ -89,12 +89,18 @@ func parseIndex(part string) (int, error) {
 	if part == "" {
 		return 0, nil
 	}
+	if part == "-" || part == "+" {
+		return 0, fmt.Errorf("invalid column index: %q", part)
+	}
 	return strconv.Atoi(part)
 }
 
 func parseColumnSpec(arg string) (*selector, error) {
 	left, right, hasRange := strings.Cut(arg, ":")
 	if !hasRange {
+		if left == "-" || left == "+" {
+			return nil, fmt.Errorf("invalid column index: %q", left)
+		}
 		idx, err := strconv.Atoi(left)
 		if err != nil {
 			if left == "" {
@@ -103,6 +109,13 @@ func parseColumnSpec(arg string) (*selector, error) {
 			return &selector{lname: left, rname: left}, nil
 		}
 		return &selector{lidx: idx, ridx: idx}, nil
+	}
+
+	if left == "-" || left == "+" {
+		return nil, fmt.Errorf("invalid column index: %q", left)
+	}
+	if right == "-" || right == "+" {
+		return nil, fmt.Errorf("invalid column index: %q", right)
 	}
 
 	lidx, lerr := parseIndex(left)

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -337,5 +338,85 @@ func TestProcessRejectsMultiByteSeparator(t *testing.T) {
 	_, err := execute(t, "a::b\n", options{Separators: []string{"::"}}, "1:2")
 	if err == nil {
 		t.Fatal("expected invalid separator error")
+	}
+}
+
+func TestInvalidIndexSyntax(t *testing.T) {
+	invalidCases := []string{"-", "+", "-:", ":-", "1:-", "-:2"}
+	for _, c := range invalidCases {
+		_, err := parseSelectors([]string{c})
+		if err == nil {
+			t.Fatalf("expected error for invalid index %q, got nil", c)
+		}
+		if !strings.Contains(err.Error(), "invalid column index") {
+			t.Fatalf("expected 'invalid column index' in error message for %q, got %v", c, err)
+		}
+	}
+}
+
+func TestSplitSelectorAndFileArgs(t *testing.T) {
+	// With existing file
+	sArgs, fArgs, err := splitSelectorAndFileArgs([]string{"1", "2", "main.go"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(sArgs) != 2 || sArgs[0] != "1" || sArgs[1] != "2" {
+		t.Fatalf("unexpected selector args: %v", sArgs)
+	}
+	if len(fArgs) != 1 || fArgs[0] != "main.go" {
+		t.Fatalf("unexpected file args: %v", fArgs)
+	}
+
+	// With explicit -- separator
+	sArgs, fArgs, err = splitSelectorAndFileArgs([]string{"1", "2", "--", "main.go"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(sArgs) != 2 || len(fArgs) != 1 {
+		t.Fatalf("unexpected args: s=%v f=%v", sArgs, fArgs)
+	}
+
+	// With stdin '-'
+	sArgs, fArgs, err = splitSelectorAndFileArgs([]string{"1", "2", "-"})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(sArgs) != 2 || len(fArgs) != 1 || fArgs[0] != "-" {
+		t.Fatalf("unexpected args: s=%v f=%v", sArgs, fArgs)
+	}
+
+	// With non-existent path
+	_, _, err = splitSelectorAndFileArgs([]string{"1", "2", "./non_existent_file.txt"})
+	if err == nil {
+		t.Fatal("expected error for non existent file path, got nil")
+	}
+}
+
+func TestProcessFiles(t *testing.T) {
+	tmpDir := t.TempDir()
+	file1 := tmpDir + "/f1.txt"
+	file2 := tmpDir + "/f2.txt"
+
+	if err := os.WriteFile(file1, []byte("a 10\nb 20\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file2, []byte("c 30\nd 40\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	selectors, err := parseSelectors([]string{"2", "1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var out bytes.Buffer
+	err = processFiles([]string{file1, file2}, &out, options{}, selectors)
+	if err != nil {
+		t.Fatalf("processFiles failed: %v", err)
+	}
+
+	expected := "10 a\n20 b\n30 c\n40 d\n"
+	if out.String() != expected {
+		t.Fatalf("expected %q, got %q", expected, out.String())
 	}
 }

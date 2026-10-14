@@ -6,13 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 )
 
 type tokenizer struct {
-	br         *bufio.Reader
-	tokens     [][]byte
-	separators [256]bool
-	explicit   bool
+	br           *bufio.Reader
+	tokens       [][]byte
+	separators   [256]bool
+	explicit     bool
+	hasSingleSep bool
+	singleSep    byte
+	maxCols      int
 }
 
 func newTokenizer(r io.Reader, seps []string, bufSize int) (*tokenizer, error) {
@@ -31,11 +35,19 @@ func newTokenizer(r io.Reader, seps []string, bufSize int) (*tokenizer, error) {
 		}
 	}
 
+	hasSingleSep := explicit && len(seps) == 1 && len(seps[0]) == 1
+	var singleSep byte
+	if hasSingleSep {
+		singleSep = seps[0][0]
+	}
+
 	return &tokenizer{
-		br:         bufio.NewReaderSize(r, bufSize),
-		tokens:     make([][]byte, 0, 1024),
-		separators: sepSet,
-		explicit:   explicit,
+		br:           bufio.NewReaderSize(r, bufSize),
+		tokens:       make([][]byte, 0, 1024),
+		separators:   sepSet,
+		explicit:     explicit,
+		hasSingleSep: hasSingleSep,
+		singleSep:    singleSep,
 	}, nil
 }
 
@@ -55,12 +67,33 @@ func (t *tokenizer) split() ([][]byte, error) {
 	trimmedLine = bytes.TrimSuffix(trimmedLine, []byte{'\r'})
 
 	t.tokens = t.tokens[:0]
+
+	if t.hasSingleSep {
+		start := 0
+		sep := t.singleSep
+		for {
+			if t.maxCols > 0 && len(t.tokens) >= t.maxCols {
+				return t.tokens, err
+			}
+			idx := bytes.IndexByte(trimmedLine[start:], sep)
+			if idx < 0 {
+				t.tokens = append(t.tokens, trimmedLine[start:])
+				return t.tokens, err
+			}
+			t.tokens = append(t.tokens, trimmedLine[start:start+idx])
+			start += idx + 1
+		}
+	}
+
 	if t.explicit {
 		start := 0
 		for i, c := range trimmedLine {
 			if t.separators[c] {
 				t.tokens = append(t.tokens, trimmedLine[start:i])
 				start = i + 1
+				if t.maxCols > 0 && len(t.tokens) >= t.maxCols {
+					return t.tokens, err
+				}
 			}
 		}
 		t.tokens = append(t.tokens, trimmedLine[start:])
@@ -73,6 +106,9 @@ func (t *tokenizer) split() ([][]byte, error) {
 			if start != -1 {
 				t.tokens = append(t.tokens, trimmedLine[start:i])
 				start = -1
+				if t.maxCols > 0 && len(t.tokens) >= t.maxCols {
+					return t.tokens, err
+				}
 			}
 		} else {
 			if start == -1 {
@@ -85,6 +121,58 @@ func (t *tokenizer) split() ([][]byte, error) {
 	}
 
 	return t.tokens, err
+}
+
+func computeMaxColumns(selectors []*selector, headerMode bool) int {
+	if headerMode {
+		return 0
+	}
+	maxCol := 0
+	for _, s := range selectors {
+		if s.ropen || s.lidx <= 0 || s.ridx <= 0 {
+			return 0
+		}
+		if s.lidx > maxCol {
+			maxCol = s.lidx
+		}
+		if s.ridx > maxCol {
+			maxCol = s.ridx
+		}
+	}
+	return maxCol
+}
+
+func canUseFastPath(selectors []*selector, opts options) (bool, []int) {
+	if opts.Header {
+		return false, nil
+	}
+	var indices []int
+	for _, s := range selectors {
+		if s.re != nil || s.cmd != "" {
+			return false, nil
+		}
+		if s.rangeSpec {
+			if s.lopen || s.ropen || s.lidx <= 0 || s.ridx <= 0 {
+				return false, nil
+			}
+			step := 1
+			if s.lidx > s.ridx {
+				step = -1
+			}
+			for i := s.lidx; ; i += step {
+				indices = append(indices, i-1)
+				if i == s.ridx {
+					break
+				}
+			}
+		} else {
+			if s.lidx <= 0 {
+				return false, nil
+			}
+			indices = append(indices, s.lidx-1)
+		}
+	}
+	return true, indices
 }
 
 func process(r io.Reader, out io.Writer, opts options, selectors []*selector) error {
@@ -105,6 +193,41 @@ func process(r io.Reader, out io.Writer, opts options, selectors []*selector) er
 	if err != nil {
 		return err
 	}
+	t.maxCols = computeMaxColumns(selectors, opts.Header)
+
+	if fastOk, indices := canUseFastPath(selectors, opts); fastOk {
+		for {
+			tokens, err := t.split()
+			if err == io.EOF && tokens == nil {
+				break
+			}
+			if err != nil && err != io.EOF {
+				return fmt.Errorf("unable to read: %s", err)
+			}
+			first := true
+			for _, idx := range indices {
+				if idx < len(tokens) {
+					if first {
+						first = false
+					} else {
+						if _, writeErr := w.WriteString(delimiter); writeErr != nil {
+							return writeErr
+						}
+					}
+					if _, writeErr := w.Write(tokens[idx]); writeErr != nil {
+						return writeErr
+					}
+				}
+			}
+			if writeErr := w.WriteByte('\n'); writeErr != nil {
+				return writeErr
+			}
+			if err == io.EOF {
+				break
+			}
+		}
+		return w.Flush()
+	}
 
 	headerResolved := !opts.Header
 	for {
@@ -120,6 +243,7 @@ func process(r io.Reader, out io.Writer, opts options, selectors []*selector) er
 				return resolveErr
 			}
 			headerResolved = true
+			t.maxCols = computeMaxColumns(selectors, false)
 		}
 
 		first := true
@@ -172,6 +296,7 @@ func processWithCommands(r io.Reader, out io.Writer, opts options, selectors []*
 	if err != nil {
 		return err
 	}
+	t.maxCols = computeMaxColumns(selectors, opts.Header)
 
 	commandSelectors, runners, err := prepareCommandSpecs(selectors, bufSize)
 	if err != nil {
@@ -180,6 +305,14 @@ func processWithCommands(r io.Reader, out io.Writer, opts options, selectors []*
 
 	rows := newQueue[[]outputField](1024)
 	producerDone := make(chan struct{})
+	cancelProducer := make(chan struct{})
+	var cancelOnce sync.Once
+	cancel := func() {
+		cancelOnce.Do(func() {
+			close(cancelProducer)
+		})
+	}
+
 	go func() {
 		defer close(producerDone)
 		defer func() {
@@ -203,6 +336,7 @@ func processWithCommands(r io.Reader, out io.Writer, opts options, selectors []*
 					return
 				}
 				headerResolved = true
+				t.maxCols = computeMaxColumns(selectors, false)
 			}
 
 			row := make([]outputField, 0, len(selectors))
@@ -219,6 +353,8 @@ func processWithCommands(r io.Reader, out io.Writer, opts options, selectors []*
 						case cs.runner.input <- field:
 						case <-cs.runner.exited:
 							rows.close(fmt.Errorf("command %q terminated before consuming all selected fields", cs.runner.command))
+							return
+						case <-cancelProducer:
 							return
 						}
 						outField.runner = cs.runner
@@ -239,6 +375,7 @@ func processWithCommands(r io.Reader, out io.Writer, opts options, selectors []*
 
 	w := bufio.NewWriterSize(out, bufSize)
 	finish := func() error {
+		cancel()
 		<-producerDone
 		return waitCommandRunners(runners)
 	}

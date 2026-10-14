@@ -122,14 +122,16 @@ func newCommandRunner(command string, bufSize int) (*commandRunner, error) {
 
 	go func() {
 		var err error
-		if writeErr := <-writeErr; writeErr != nil {
-			err = writeErr
-		}
-		if waitErr := cmd.Wait(); waitErr != nil && err == nil {
+		wErr := <-writeErr
+		rErr := <-readErr
+		waitErr := cmd.Wait()
+
+		if wErr != nil {
+			err = wErr
+		} else if waitErr != nil {
 			err = fmt.Errorf("command %q failed: %w", command, waitErr)
-		}
-		if readErr := <-readErr; readErr != nil && err == nil {
-			err = readErr
+		} else if rErr != nil {
+			err = rErr
 		}
 		runner.done <- err
 	}()
