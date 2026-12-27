@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -360,6 +361,30 @@ func TestSplitSelectorAndFileArgs(t *testing.T) {
 	_, _, err = splitSelectorAndFileArgs([]string{"1", "2", "./non_existent_file.txt"})
 	if err == nil {
 		t.Fatal("expected error for non existent file path, got nil")
+	}
+}
+
+func TestSplitSelectorAndFileArgsAbsolutePaths(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first.txt")
+	second := filepath.ToSlash(filepath.Join(dir, "user@host.txt"))
+	for _, path := range []string{first, second} {
+		if err := os.WriteFile(path, []byte("a b\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, selector := range []string{"1:2", "10/2", "$2/$1", "1@/[a-z]+/"} {
+		selectors, files, err := splitSelectorAndFileArgs([]string{selector, first, second})
+		if err != nil {
+			t.Fatalf("%s: %v", selector, err)
+		}
+		if len(selectors) != 1 || selectors[0] != selector {
+			t.Fatalf("%s: unexpected selectors: %v", selector, selectors)
+		}
+		if len(files) != 2 || files[0] != first || files[1] != second {
+			t.Fatalf("%s: unexpected files: %v", selector, files)
+		}
 	}
 }
 
