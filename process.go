@@ -183,6 +183,18 @@ func canUseFastPath(selectors []*selector, opts options) (bool, []int) {
 	return true, indices
 }
 
+// Expressions run sequentially in each stream, so one stack serves every
+// selector and row without sharing mutable state between streams.
+func newExpressionStack(selectors []*selector) []float64 {
+	size := 0
+	for _, s := range selectors {
+		if s.expr != nil {
+			size = max(size, s.expr.stackSize)
+		}
+	}
+	return make([]float64, size)
+}
+
 func process(r io.Reader, out io.Writer, opts options, selectors []*selector) error {
 	if len(selectors) == 0 {
 		return fmt.Errorf("at least one column selector is required")
@@ -234,6 +246,7 @@ func process(r io.Reader, out io.Writer, opts options, selectors []*selector) er
 		return w.Flush()
 	}
 
+	stack := newExpressionStack(selectors)
 	var numBuf [64]byte
 	for {
 		tokens, err := t.split()
@@ -254,7 +267,7 @@ func process(r io.Reader, out io.Writer, opts options, selectors []*selector) er
 						return writeErr
 					}
 				}
-				val := s.expr.evaluate(tokens)
+				val := s.expr.evaluate(tokens, stack)
 				field := strconv.AppendFloat(numBuf[:0], val, 'f', -1, 64)
 				if _, writeErr := w.Write(s.selectField(field)); writeErr != nil {
 					return writeErr
@@ -334,6 +347,7 @@ func processWithCommands(r io.Reader, out io.Writer, opts options, selectors []*
 				close(runner.input)
 			}
 		}()
+		stack := newExpressionStack(selectors)
 		var numBuf [64]byte
 		for {
 			tokens, err := t.split()
@@ -348,7 +362,7 @@ func processWithCommands(r io.Reader, out io.Writer, opts options, selectors []*
 			row := make([]outputField, 0, len(selectors))
 			for _, cs := range commandSelectors {
 				if cs.selector.expr != nil {
-					val := cs.selector.expr.evaluate(tokens)
+					val := cs.selector.expr.evaluate(tokens, stack)
 					rawVal := strconv.AppendFloat(numBuf[:0], val, 'f', -1, 64)
 					field := bytes.Clone(cs.selector.selectField(rawVal))
 					outField := outputField{value: field}
