@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	flags "github.com/jessevdk/go-flags"
@@ -45,9 +46,10 @@ func hasCommandSelector(selectors []*selector) bool {
 }
 
 func looksLikeSelector(arg string) bool {
-	if strings.HasPrefix(arg, "."+string(os.PathSeparator)) ||
-		strings.HasPrefix(arg, ".."+string(os.PathSeparator)) ||
-		strings.HasPrefix(arg, string(os.PathSeparator)) {
+	// Check paths before treating a Windows drive colon as a column range.
+	path := filepath.ToSlash(arg)
+	if filepath.IsAbs(arg) || strings.HasPrefix(path, "./") ||
+		strings.HasPrefix(path, "../") || strings.HasPrefix(path, "/") {
 		return false
 	}
 	if strings.HasPrefix(arg, "$") {
@@ -84,18 +86,13 @@ func splitSelectorAndFileArgs(args []string) ([]string, []string, error) {
 		if looksLikeSelector(arg) {
 			break
 		}
-		if strings.ContainsRune(arg, os.PathSeparator) || strings.HasPrefix(arg, "."+string(os.PathSeparator)) {
-			info, err := os.Stat(arg)
-			if err == nil && !info.IsDir() {
-				splitIdx = i
-				continue
-			}
-			return nil, nil, fmt.Errorf("%s: no such file or directory", arg)
-		}
 		info, err := os.Stat(arg)
 		if err == nil && !info.IsDir() {
 			splitIdx = i
 			continue
+		}
+		if strings.Contains(filepath.ToSlash(arg), "/") {
+			return nil, nil, fmt.Errorf("%s: no such file or directory", arg)
 		}
 		break
 	}
