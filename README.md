@@ -135,7 +135,8 @@ root 10 I< Oct12 0:00
 root 11 S Oct12 0:00
 ```
 
-Specify multiple columns with the right open range format:
+A right-open range such as `8:` selects column 8 through the last column.
+Rows with fewer than eight columns contribute no fields for this selector.
 
 ```bash
 $ ps aux | knife 8:
@@ -151,7 +152,9 @@ I< Oct12 0:00 [mm_percpu_wq]
 S Oct12 0:00 [rcu_tasks_rude_]
 ```
 
-Specify multiple columns with the left open range format:
+A left-open range such as `:4` starts at the first column. If the end
+falls before the first column (for example, `:-3` on a two-column row),
+the range selects no fields.
 
 ```bash
 $ ps aux | knife :4
