@@ -49,6 +49,10 @@ func (s *selector) bounds(tokenCount int) (int, int, int, bool) {
 	}
 	step := 1
 	if l > r {
+		// Only two explicit bounds can request a descending range.
+		if s.lopen || s.ropen {
+			return 0, 0, 0, false
+		}
 		step = -1
 		if l > tokenCount {
 			l = tokenCount
