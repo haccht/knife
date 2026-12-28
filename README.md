@@ -8,7 +8,7 @@
 ``` bash
 $ knife -h
 Usage:
-  knife [OPTIONS] <selector>... [FILE...]
+  knife [OPTIONS] <selector>... [--] [FILE...]
 
 Application Options:
   -F, --field-delimiter=  Single-byte input field delimiter. Repeat to use
@@ -26,6 +26,18 @@ $ knife <index> sample.txt
 $ knife <index> file1.txt file2.txt
 ```
 
+Selectors take precedence over matching filenames. For example, `knife 1 2`
+selects two columns even if a file named `2` exists. Put `--` after the
+selectors to treat all remaining arguments as input files. A single `-`
+still reads from stdin.
+
+```bash
+$ knife 1 -- 2
+$ knife 1 ./2
+$ knife -1 -- user@host.txt '1+2' -report.txt
+```
+
+A leading `--` before any selectors still ends option parsing, as in `knife -- -1`.
 
 ## Example
 

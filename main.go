@@ -58,15 +58,9 @@ func looksLikeSelector(arg string) bool {
 	if strings.Contains(arg, "@") || strings.Contains(arg, "|") || strings.Contains(arg, ":") {
 		return true
 	}
-	if strings.ContainsAny(arg, "+-*/") {
-		syntax, err := parseSelectorSyntax(arg)
-		if err == nil {
-			if _, err := parseColumnSpec(syntax.column); err == nil {
-				return true
-			}
-		}
-	}
-	return false
+	// A valid column or expression wins even when a file has the same name.
+	_, err := parseColumnSpec(arg)
+	return err == nil
 }
 
 func splitSelectorAndFileArgs(args []string) ([]string, []string, error) {
@@ -127,10 +121,11 @@ func processFiles(files []string, out io.Writer, opts options, selectors []*sele
 
 func sanitizeArgs(args []string) []string {
 	for i, arg := range args {
-		if arg == "--" {
-			return args
-		}
-		if len(arg) > 1 && arg[0] == '-' && ((arg[1] >= '0' && arg[1] <= '9') || arg[1] == '$' || arg[1] == '(') {
+		negative := len(arg) > 1 && arg[0] == '-' &&
+			((arg[1] >= '0' && arg[1] <= '9') || arg[1] == '$' || arg[1] == '(')
+		// go-flags consumes the first "--". Insert one so negative selectors
+		// and the user's explicit file separator survive option parsing.
+		if arg == "--" || negative {
 			sanitized := make([]string, 0, len(args)+1)
 			sanitized = append(sanitized, args[:i]...)
 			sanitized = append(sanitized, "--")
@@ -144,6 +139,7 @@ func sanitizeArgs(args []string) []string {
 func run() error {
 	var opts options
 	p := flags.NewParser(&opts, flags.Default)
+	p.Usage = "[OPTIONS] <selector>... [--] [FILE...]"
 	args, err := p.ParseArgs(sanitizeArgs(os.Args[1:]))
 	if err != nil {
 		if fe, ok := err.(*flags.Error); ok && fe.Type == flags.ErrHelp {
@@ -152,6 +148,10 @@ func run() error {
 		return err
 	}
 
+	// A leading "--" only ends option parsing (e.g. knife -- -1).
+	if len(args) > 0 && args[0] == "--" {
+		args = args[1:]
+	}
 	selectorArgs, fileArgs, err := splitSelectorAndFileArgs(args)
 	if err != nil {
 		return err
