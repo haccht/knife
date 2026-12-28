@@ -28,6 +28,7 @@ type instruction struct {
 type expression struct {
 	raw          string
 	instructions []instruction
+	stackSize    int
 }
 
 func parseExpression(input string) (*expression, error) {
@@ -44,11 +45,12 @@ func parseExpression(input string) (*expression, error) {
 	}
 
 	// Validate instruction stream has valid operand counts
-	depth := 0
+	depth, maxDepth := 0, 0
 	for _, inst := range instructions {
 		switch inst.op {
 		case opPushConst, opPushCol:
 			depth++
+			maxDepth = max(maxDepth, depth)
 		case opNeg:
 			if depth < 1 {
 				return nil, fmt.Errorf("invalid expression %q: missing operand for unary minus", input)
@@ -67,11 +69,11 @@ func parseExpression(input string) (*expression, error) {
 	return &expression{
 		raw:          input,
 		instructions: instructions,
+		stackSize:    maxDepth,
 	}, nil
 }
 
-func (e *expression) evaluate(tokens [][]byte) float64 {
-	var stack [64]float64
+func (e *expression) evaluate(tokens [][]byte, stack []float64) float64 {
 	sp := 0
 	numTokens := len(tokens)
 
@@ -272,7 +274,18 @@ func parseToRPN(tokens []exprToken) ([]instruction, error) {
 	var output []instruction
 	var opStack []exprToken
 
+	// RPN validation alone cannot detect misplaced operands or empty groups.
+	expectOperand := true
 	for _, tok := range tokens {
+		startsOperand := tok.typ == tokNumber || tok.typ == tokCol || tok.typ == tokLParen || tok.str == "u-"
+		if expectOperand != startsOperand {
+			if expectOperand {
+				return nil, fmt.Errorf("expected operand before %q", tok.str)
+			}
+			return nil, fmt.Errorf("expected operator before %q", tok.str)
+		}
+		expectOperand = tok.typ == tokOp || tok.typ == tokLParen
+
 		switch tok.typ {
 		case tokNumber:
 			output = append(output, instruction{op: opPushConst, val: tok.val})
@@ -318,6 +331,9 @@ func parseToRPN(tokens []exprToken) ([]instruction, error) {
 		}
 	}
 
+	if expectOperand {
+		return nil, fmt.Errorf("expected operand at end of expression")
+	}
 	for len(opStack) > 0 {
 		top := opStack[len(opStack)-1]
 		opStack = opStack[:len(opStack)-1]
