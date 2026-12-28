@@ -15,7 +15,8 @@ Application Options:
                           multiple delimiters.
   -O, --output-delimiter= String used to separate output fields (default:
                           space).
-      --buffer-size=      Buffer size in bytes for buffered I/O (default: 1MB)
+      --buffer-size=      Maximum input line bytes excluding LF or CRLF
+                          (default: 1 MiB)
 
 Help Options:
   -h, --help              Show this help message
@@ -315,8 +316,11 @@ EOF
 
 ## Performance
 
-`knife` uses 1MB buffered I/O for both reading and writing by default (configurable via `--buffer-size`) and defers flushes until the end of the stream. This reduces syscall overhead and helps throughput when processing large datasets.
-An input line larger than the configured buffer is rejected with an error.
+`knife` uses 1 MiB buffered I/O for both reading and writing by default (configurable via `--buffer-size`) and defers flushes until the end of the stream. This reduces syscall overhead and helps throughput when processing large datasets.
+The limit applies to the bytes in each input line, excluding LF or CRLF.
+For example, `--buffer-size=8` accepts eight bytes and rejects nine,
+including on a final line without a newline. Multi-byte characters count
+toward the limit by their encoded byte length.
 Selectors outside the available column range are omitted; ranges are clipped to the columns that exist. At least one selector is required.
 `knife` is faster than `awk` and `cut`.
 

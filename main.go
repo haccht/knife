@@ -18,7 +18,7 @@ const unmatchedField = "[UNMATCHED]"
 type options struct {
 	Separators      []string `short:"F" long:"field-delimiter" description:"Single-byte input field delimiter. Repeat to use multiple delimiters."`
 	OutputDelimiter string   `short:"O" long:"output-delimiter" description:"String used to separate output fields (default: space)."`
-	BufferSize      int      `long:"buffer-size" description:"Buffer size in bytes for buffered I/O (default: 1MB)"`
+	BufferSize      int      `long:"buffer-size" description:"Maximum input line bytes excluding LF or CRLF (default: 1 MiB)"`
 }
 
 func normalizeOptions(opts options) int {

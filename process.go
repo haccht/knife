@@ -12,6 +12,7 @@ import (
 
 type tokenizer struct {
 	br           *bufio.Reader
+	maxLineBytes int
 	tokens       [][]byte
 	separators   [256]bool
 	explicit     bool
@@ -43,7 +44,9 @@ func newTokenizer(r io.Reader, seps []string, bufSize int) (*tokenizer, error) {
 	}
 
 	return &tokenizer{
-		br:           bufio.NewReaderSize(r, bufSize),
+		// Leave room for CRLF even when the content fills the entire limit.
+		br:           bufio.NewReaderSize(r, bufSize+2),
+		maxLineBytes: bufSize,
 		tokens:       make([][]byte, 0, 1024),
 		separators:   sepSet,
 		explicit:     explicit,
@@ -64,8 +67,15 @@ func (t *tokenizer) split() ([][]byte, error) {
 		return nil, io.EOF
 	}
 
-	trimmedLine := bytes.TrimSuffix(line, []byte{'\n'})
-	trimmedLine = bytes.TrimSuffix(trimmedLine, []byte{'\r'})
+	trimmedLine := line
+	if err == nil {
+		// ReadSlice found LF. A lone CR at EOF counts as input.
+		trimmedLine = bytes.TrimSuffix(line[:len(line)-1], []byte{'\r'})
+	}
+	// bufio may allocate a larger buffer than requested for small limits.
+	if len(trimmedLine) > t.maxLineBytes {
+		return nil, fmt.Errorf("input line exceeds buffer size")
+	}
 
 	t.tokens = t.tokens[:0]
 
